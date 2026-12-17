@@ -181,7 +181,8 @@ input[type=color]{width:46px;height:38px;border:1px solid var(--line);border-rad
       <button type="button" role="tab" data-tab="cols">Columns</button>
       <button type="button" role="tab" data-tab="fields">Card fields</button>
       <button type="button" role="tab" data-tab="look">Look</button>
-      <button type="button" role="tab" data-tab="data">Backup and devices</button>
+      <button type="button" role="tab" data-tab="sync">Sync</button>
+      <button type="button" role="tab" data-tab="data">Backup</button>
     </div>
     <div class="set" id="setBody"></div>
   </div>
@@ -222,8 +223,8 @@ document.getElementById("pal").textContent=Object.entries(PAL).filter(([k])=>k!=
 /* ---------- state ---------- */
 const defFields=()=>[{id:"due",label:"Due date",type:"date",card:true},{id:"ws",label:"Workstream",type:"text",card:true,filter:true},{id:"owner",label:"Owner",type:"text",card:true},{id:"notes",label:"Notes",type:"longtext",card:true},{id:"repeat",label:"Repeats",type:"repeat",card:true}];
 const defCols=()=>[{id:"upcoming",name:"Upcoming",color:"gray"},{id:"pending",name:"Pending",color:"amber"},{id:"progress",name:"In progress",color:"blue",today:true},{id:"blocked",name:"Blocked",color:"red",today:true,count:true},{id:"done",name:"Done",color:"green",done:true}];
-const newBoard=name=>({id:uid("b"),name:name||"My board",cols:defCols(),fields:defFields(),tasks:[],view:"all",filters:{},q:""});
-const defState=()=>({v:1,settings:{theme:"auto",accent:"#1240e0",density:"comfy",weekStart:1,showCounts:true,doneDays:14,textSize:"m",me:"",lastBackup:0},boards:[],cur:""});
+const newBoard=name=>({id:uid("b"),name:name||"My board",meta:Date.now(),cols:defCols(),fields:defFields(),tasks:[],view:"all",filters:{},q:""});
+const defState=()=>({v:1,settings:{theme:"auto",accent:"#1240e0",density:"comfy",weekStart:1,showCounts:true,doneDays:14,textSize:"m",me:"",lastBackup:0,updated:0},boards:[],cur:"",tomb:{}});
 
 function cleanVal(f,v){
   switch(f.type){
@@ -237,7 +238,7 @@ function cleanVal(f,v){
 }
 function cleanBoard(b){
   if(!b||typeof b!=="object")return null;
-  const B={id:str(b.id,40)||uid("b"),name:str(b.name,60)||"Board",view:["all","today","week"].includes(b.view)?b.view:"all",filters:{},q:str(b.q,100)};
+  const B={id:str(b.id,40)||uid("b"),name:str(b.name,60)||"Board",meta:num(b.meta,0),view:["all","today","week"].includes(b.view)?b.view:"all",filters:{},q:str(b.q,100)};
   const seen=new Set();
   B.cols=(Array.isArray(b.cols)?b.cols:[]).map(c=>c&&typeof c==="object"?{id:str(c.id,40)||uid("c"),name:str(c.name,40)||"Column",color:PAL[c.color]?c.color:"none",done:!!c.done,count:!!c.count,today:!!c.today}:null).filter(c=>c&&!seen.has(c.id)&&seen.add(c.id)).slice(0,30);
   if(!B.cols.length)B.cols=defCols();
@@ -278,6 +279,8 @@ function clean(s){
   o.settings.textSize=["s","m","l"].includes(st.textSize)?st.textSize:"m";
   o.settings.me=str(st.me,60);
   o.settings.lastBackup=num(st.lastBackup,0);
+  o.settings.updated=num(st.updated,0);
+  if(s.tomb&&typeof s.tomb==="object"){let n=0;for(const k in s.tomb){if(!Object.prototype.hasOwnProperty.call(s.tomb,k))continue;const v=+s.tomb[k];if(typeof k==="string"&&k.length<=50&&Number.isFinite(v)&&n++<20000)o.tomb[k]=v}}
   o.boards=(Array.isArray(s.boards)?s.boards:[]).slice(0,50).map(cleanBoard).filter(Boolean);
   const bs=new Set();o.boards=o.boards.filter(b=>!bs.has(b.id)&&bs.add(b.id));
   o.cur=str(s.cur,40);
@@ -298,8 +301,8 @@ const B=()=>S.boards.find(b=>b.id===S.cur)||S.boards[0];
 
 let saveT;
 function setSave(t,err){const s=$("save");s.textContent=t;s.className="save"+(err?" err":"")}
-function saveNow(){clearTimeout(saveT);saveT=null;try{localStorage.setItem(KEY,JSON.stringify(S));storageOk=true;setSave("Saved on this device")}catch(e){storageOk=false;setSave("Couldn't save on this device. Download a backup from Customize.",true)}}
-function save(){clearTimeout(saveT);saveT=setTimeout(saveNow,250)}
+function saveNow(){clearTimeout(saveT);saveT=null;try{localStorage.setItem(KEY,JSON.stringify(S));storageOk=true}catch(e){storageOk=false}showStatus()}
+function save(){clearTimeout(saveT);saveT=setTimeout(saveNow,250);syncSoon(2500)}
 addEventListener("pagehide",()=>{if(saveT)saveNow()});
 document.addEventListener("visibilitychange",()=>{if(document.hidden){if(saveT)saveNow()}else render()});
 addEventListener("storage",e=>{if(e.key!==KEY||!e.newValue||saveT)return;try{const cur=S.cur;S=clean(JSON.parse(e.newValue));if(!S.boards.length)S.boards.push(newBoard());if(S.boards.some(b=>b.id===cur))S.cur=cur;else S.cur=S.boards[0].id;applyLook();render(true);if(!$("sov").hidden)renderSettings()}catch(err){}});
@@ -519,7 +522,7 @@ board.addEventListener("click",e=>{
   if(t.closest("[data-quickcancel]")){quickCol=null;render(true);return}
   if(t.closest("[data-quickadd]")){quickAdd();return}
   if(t.closest("[data-older]")){showOld=!showOld;render(true);return}
-  if(t.id==="addCol"){const b=B(),c={id:uid("c"),name:"New column",color:"none"};const di=b.cols.findIndex(k=>k.done);b.cols.splice(di<0?b.cols.length:di,0,c);save();render(true);const el=board.querySelector(`[data-colname="${c.id}"]`);el?.focus();el?.select();return}
+  if(t.id==="addCol"){const b=B(),c={id:uid("c"),name:"New column",color:"none"};const di=b.cols.findIndex(k=>k.done);b.cols.splice(di<0?b.cols.length:di,0,c);b.meta=Date.now();save();render(true);const el=board.querySelector(`[data-colname="${c.id}"]`);el?.focus();el?.select();return}
   const card=t.closest(".card");if(card)openForm(getTask(card.dataset.id));
 });
 board.addEventListener("keydown",e=>{
@@ -535,7 +538,7 @@ board.addEventListener("keydown",e=>{
 board.addEventListener("change",e=>{
   const id=e.target.dataset.colname;if(id===undefined)return;
   const c=colById(id),v=e.target.value.trim();
-  if(c&&v&&v!==c.name){c.name=v;save();render()}else if(c)e.target.value=c.name;
+  if(c&&v&&v!==c.name){c.name=v;B().meta=Date.now();save();render()}else if(c)e.target.value=c.name;
 });
 board.addEventListener("focusout",()=>setTimeout(()=>{const a=document.activeElement;if(!(board.contains(a)&&a.matches("input,textarea"))&&pendingRender){pendingRender=false;render(true)}},0));
 function quickAdd(stay){
@@ -590,8 +593,8 @@ $("ov").addEventListener("click",e=>{if(e.target===$("ov"))closeForm()});
 $("delBtn").onclick=()=>{
   const d=$("delBtn");if(!delArmed){delArmed=true;d.textContent="Tap again to delete";d.classList.add("sure");return}
   const b=B(),x=editing,i=b.tasks.findIndex(t=>t.id===x.id);closeForm();
-  if(i>=0)b.tasks.splice(i,1);save();render(true);
-  toast("Card deleted.",()=>{if(!getTask(x.id)){B().tasks.push(x);save();render(true)}});
+  if(i>=0)b.tasks.splice(i,1);S.tomb[x.id]=Date.now();save();render(true);
+  toast("Card deleted.",()=>{if(!getTask(x.id)){delete S.tomb[x.id];x.updated=Date.now();B().tasks.push(x);save();render(true)}});
 };
 
 /* ---------- filters ---------- */
@@ -647,9 +650,18 @@ function renderSettings(){
     h+=`<div class="lab">Week starts on${segBtns("weekStart",st.weekStart,[[1,"Monday"],[0,"Sunday"]])}</div>`;
     h+=`<div class="lab">Finished cards stay on the board for${segBtns("doneDays",st.doneDays,[[1,"1 day"],[7,"1 week"],[14,"2 weeks"],[30,"1 month"],[0,"Always"]])}</div>`;
     h+=chk("data-showcounts",st.showCounts,"Show the counts at the top");
+  }else if(tab==="sync"){
+    h+=`<p class="hint">Sync keeps your boards the same on your Mac, iPad and any other device, through a private repository on your GitHub. Each device still works offline and catches up when it's back online. Turn it on with the same details on every device.</p>`;
+    if(syncOn()){
+      h+=`<p class="note" id="syncLine"></p><p style="margin:0">Syncing with <b>${esc(SY.repo)}</b>, file ${esc(SY.path)}.</p><div style="display:flex;gap:10px;flex-wrap:wrap"><button type="button" class="btn pri" data-syncnow>Sync now</button><button type="button" class="btn${armed==="syncoff"?" sure":""}" data-syncoff>${armed==="syncoff"?"Tap again to turn off":"Turn off sync on this device"}</button></div><p class="hint">Turning it off keeps your cards on this device and removes the token from it.</p>`;
+    }else{
+      h+=`<div class="pair"><label class="lab">Private repository (your-name/repository)<input data-srepo value="${esc(SY.repo)}" placeholder="your-name/work-tracker-data" autocapitalize="off" autocorrect="off" spellcheck="false" maxlength="140"></label><label class="lab">Access token<input data-stoken type="password" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="github_pat_…" maxlength="400"></label></div>`;
+      h+=`<div><button type="button" class="btn pri" data-syncon>Turn on sync</button></div><p class="hint">The token is kept on this device only and is never put in backups. Use a token that can only read and write this one repository.</p>`;
+      if(syncErr)h+=`<p class="note warn">${esc(syncErr)}</p>`;
+    }
   }else if(tab==="data"){
     const lb=st.lastBackup?new Date(st.lastBackup):null;
-    h+=`<p class="hint">Everything is saved on this device only, so it works with no internet. To move your cards between your Mac and iPad, save a backup on one and open it on the other.</p>`;
+    h+=`<p class="hint">A backup file keeps a copy of all your boards. You can also open one on another device to move cards across, though Sync does that for you.</p>`;
     h+=`<p style="margin:0">${lb?`Last backup: ${esc(nice(iso(lb)))} ${lb.getFullYear()}`:"No backup saved yet."}</p>`;
     h+=`<div style="display:flex;gap:10px;flex-wrap:wrap"><button type="button" class="btn pri" data-export>Save a backup file</button>${navigator.canShare?`<button type="button" class="btn" data-share>Send a backup (AirDrop, Mail…)</button>`:""}<button type="button" class="btn" data-import>Open a backup file</button></div>`;
     if(pendingImport)h+=`<div class="row"><span class="grow">The file has ${pendingImport.boards.length} board${pendingImport.boards.length>1?"s":""} with ${pendingImport.boards.reduce((n,x)=>n+x.tasks.length,0)} cards. How should I bring it in?</span><button type="button" class="btn sm pri" data-imp="replace">Replace everything here</button><button type="button" class="btn sm" data-imp="add">Add as extra boards</button><button type="button" class="btn sm" data-imp="cancel">Cancel</button></div>`;
@@ -658,11 +670,12 @@ function renderSettings(){
     if(!storageOk)h+=`<p class="note warn">This browser isn't letting the tracker save. If you're in a private window, open it in a normal one.</p>`;
   }
   $("setBody").innerHTML=h;
+  if(tab==="sync")showStatus();
 }
 const sb=$("setBody");
 const rowI=(e,k)=>+e.target.closest(`[data-${k}]`)?.dataset[k];
 function swap(arr,i,d){const j=i+d;if(j<0||j>=arr.length)return;[arr[i],arr[j]]=[arr[j],arr[i]]}
-function after(re){save();applyLook();if(re!==false)renderSettings();render(true)}
+function after(re){const now=Date.now();if(tab==="look"||tab==="board")S.settings.updated=now;if(tab==="board"||tab==="cols"||tab==="fields")B().meta=now;save();applyLook();if(re!==false)renderSettings();render(true)}
 sb.addEventListener("input",e=>{
   const t=e.target,b=B();
   if(t.matches("[data-accpick]")){S.settings.accent=t.value.toLowerCase();save();applyLook();sb.querySelectorAll("[data-acc]").forEach(k=>k.setAttribute("aria-pressed",k.dataset.acc===S.settings.accent));return}
@@ -676,11 +689,11 @@ sb.addEventListener("change",e=>{
   const t=e.target,b=B();
   if(t.matches("[data-ccolor]")){b.cols[rowI(e,"ci")].color=PAL[t.value]?t.value:"none";after();return}
   const ci=rowI(e,"ci");
-  if(t.matches("[data-cdone]")){b.cols[ci].done=t.checked;if(!t.checked)b.tasks.forEach(x=>{if(x.col===b.cols[ci].id)x.doneAt=0});else b.tasks.forEach(x=>{if(x.col===b.cols[ci].id&&!x.doneAt)x.doneAt=Date.now()});after();return}
+  if(t.matches("[data-cdone]")){b.cols[ci].done=t.checked;b.tasks.forEach(x=>{if(x.col!==b.cols[ci].id)return;x.updated=Date.now();if(!t.checked)x.doneAt=0;else if(!x.doneAt)x.doneAt=Date.now()});after();return}
   if(t.matches("[data-ctoday]")){b.cols[ci].today=t.checked;after();return}
   if(t.matches("[data-ccount]")){b.cols[ci].count=t.checked;after();return}
   const fi=rowI(e,"fi");
-  if(t.matches("[data-ftype]")){const f=b.fields[fi];f.type=FTYPES.some(x=>x[0]===t.value)?t.value:"text";if(f.type==="select"&&!f.options)f.options=[];if(!["text","select","checkbox"].includes(f.type))f.filter=false;delete b.filters[f.id];b.tasks.forEach(x=>{x[f.id]=cleanVal(f,x[f.id])});after();return}
+  if(t.matches("[data-ftype]")){const f=b.fields[fi];f.type=FTYPES.some(x=>x[0]===t.value)?t.value:"text";if(f.type==="select"&&!f.options)f.options=[];if(!["text","select","checkbox"].includes(f.type))f.filter=false;delete b.filters[f.id];b.tasks.forEach(x=>{x[f.id]=cleanVal(f,x[f.id]);x.updated=Date.now()});after();return}
   if(t.matches("[data-fuse]")){b.fields[fi].off=!t.checked;if(!t.checked)delete b.filters[b.fields[fi].id];after();return}
   if(t.matches("[data-fcard]")){b.fields[fi].card=t.checked;after();return}
   if(t.matches("[data-ffilter]")){b.fields[fi].filter=t.checked;if(!t.checked)delete b.filters[b.fields[fi].id];after();return}
@@ -691,21 +704,28 @@ sb.addEventListener("click",e=>{
   if(t.dataset.set){const k=t.dataset.set,v=t.dataset.val;S.settings[k]=["weekStart","doneDays"].includes(k)?+v:v;after();return}
   if(t.dataset.acc){S.settings.accent=t.dataset.acc;after();return}
   if(t.dataset.openb){S.cur=t.dataset.openb;quickCol=null;showOld=false;after();return}
-  if(t.dataset.delb){const id=t.dataset.delb;if(!arm("b:"+id))return;S.boards=S.boards.filter(x=>x.id!==id);if(S.cur===id)S.cur=S.boards[0].id;after();return}
+  if(t.dataset.delb){const id=t.dataset.delb;if(!arm("b:"+id))return;S.tomb["b:"+id]=Date.now();S.boards=S.boards.filter(x=>x.id!==id);if(S.cur===id)S.cur=S.boards[0].id;after();return}
   if(t.dataset.newb){const nb=newBoard("New board");if(t.dataset.newb==="copy"){nb.cols=JSON.parse(JSON.stringify(b.cols));nb.fields=JSON.parse(JSON.stringify(b.fields))}S.boards.push(nb);S.cur=nb.id;after();sb.querySelector("[data-bname]")?.select();return}
   if(t.dataset.cmove){swap(b.cols,rowI(e,"ci"),+t.dataset.cmove);after();return}
-  if(t.hasAttribute("data-cdel")){const i=rowI(e,"ci"),c=b.cols[i];if(!arm("c:"+c.id))return;b.cols.splice(i,1);const to=(b.cols.find(k=>!k.done)||b.cols[0]).id;b.tasks.forEach(x=>{if(x.col===c.id){x.col=to;x.doneAt=0}});after();return}
+  if(t.hasAttribute("data-cdel")){const i=rowI(e,"ci"),c=b.cols[i];if(!arm("c:"+c.id))return;b.cols.splice(i,1);const to=(b.cols.find(k=>!k.done)||b.cols[0]).id;b.tasks.forEach(x=>{if(x.col===c.id){x.col=to;x.doneAt=0;x.updated=Date.now()}});after();return}
   if(t.hasAttribute("data-cadd")){const di=b.cols.findIndex(k=>k.done);b.cols.splice(di<0?b.cols.length:di,0,{id:uid("c"),name:"New column",color:"none"});after();const ins=sb.querySelectorAll("[data-cname]");const el=ins[di<0?ins.length-1:di];el?.focus();el?.select();return}
   if(t.dataset.fmove){swap(b.fields,rowI(e,"fi"),+t.dataset.fmove);after();return}
   if(t.hasAttribute("data-fdel")){const i=rowI(e,"fi"),f=b.fields[i];if(!arm("f:"+f.id))return;b.fields.splice(i,1);delete b.filters[f.id];b.tasks.forEach(x=>{delete x[f.id]});after();return}
   if(t.hasAttribute("data-fadd")){b.fields.push({id:uid("f_"),label:"New field",type:"text",card:true});after();const ins=sb.querySelectorAll("[data-flabel]");ins[ins.length-1]?.focus();ins[ins.length-1]?.select();return}
   if(t.dataset.fpreset){b.fields.push({id:uid("f_"),label:"Priority",type:"select",options:["High","Medium","Low"],card:true,filter:true});after();return}
+  if(t.hasAttribute("data-syncon")){
+    const repo=(sb.querySelector("[data-srepo]")?.value||"").trim().replace(/^https?:\/\/github\.com\//i,"").replace(/\.git$/,"").replace(/\/+$/,""),tok=(sb.querySelector("[data-stoken]")?.value||"").trim();
+    if(!/^[\w.-]+\/[\w.-]+$/.test(repo)){toast("Type the repository as your-name/repository.");return}
+    if(!tok){toast("Paste your access token first.");return}
+    SY={...SY,repo,token:tok,on:true,lastSync:0};saveSY();adopt=S.boards.length===1&&!S.boards[0].tasks.length;syncErr="";renderSettings();syncNow().then(()=>{if(syncErr){SY.on=false;SY.token="";saveSY();renderSettings();toast(syncErr)}else{toast("Sync is on.");renderSettings();showStatus()}});return}
+  if(t.hasAttribute("data-syncnow")){syncNow();return}
+  if(t.hasAttribute("data-syncoff")){if(!arm("syncoff"))return;SY={...SY,on:false,token:"",lastSync:0};saveSY();syncErr="";renderSettings();showStatus();toast("Sync is off on this device.");return}
   if(t.hasAttribute("data-export")){exportBackup();return}
   if(t.hasAttribute("data-share")){shareBackup();return}
   if(t.hasAttribute("data-import")){$("fileIn").value="";$("fileIn").click();return}
   if(t.dataset.imp){doImport(t.dataset.imp);return}
   if(t.hasAttribute("data-csv")){exportCSV();return}
-  if(t.hasAttribute("data-reset")){if(!arm("reset"))return;const keep=S.settings;S=defState();S.settings=keep;S.boards.push(newBoard("My board"));S.cur=S.boards[0].id;after();toast("Everything was removed.");return}
+  if(t.hasAttribute("data-reset")){if(!arm("reset"))return;const keep=S.settings,tb={...S.tomb};S.boards.forEach(x=>{tb["b:"+x.id]=Date.now()});S=defState();S.settings=keep;S.tomb=tb;S.boards.push(newBoard("My board"));S.cur=S.boards[0].id;after();toast("Everything was removed.");return}
 });
 
 /* ---------- backup ---------- */
@@ -734,7 +754,8 @@ $("fileIn").addEventListener("change",e=>{
 });
 function doImport(how){
   const s=pendingImport;pendingImport=null;
-  if(how==="replace"&&s){S={...s,settings:{...s.settings,lastBackup:S.settings.lastBackup}};if(!S.boards.some(b=>b.id===S.cur))S.cur=S.boards[0].id;toast("Backup opened.")}
+  const now=Date.now();if(s)s.boards.forEach(b=>{b.meta=now});
+  if(how==="replace"&&s){const tb={...S.tomb,...s.tomb};S.boards.forEach(b=>{if(!s.boards.some(x=>x.id===b.id))tb["b:"+b.id]=now});s.boards.forEach(b=>{delete tb["b:"+b.id];b.tasks.forEach(x=>{x.updated=Math.max(x.updated,now);delete tb[x.id]})});S={...s,tomb:tb,settings:{...s.settings,lastBackup:S.settings.lastBackup,updated:now}};if(!S.boards.some(b=>b.id===S.cur))S.cur=S.boards[0].id;toast("Backup opened.")}
   else if(how==="add"&&s){s.boards.forEach(b=>{if(S.boards.some(x=>x.id===b.id)){b.id=uid("b");b.name+=" (copy)"}S.boards.push(b)});toast(`Added ${s.boards.length} board${s.boards.length>1?"s":""}.`)}
   quickCol=null;showOld=false;after();
 }
@@ -747,17 +768,119 @@ function exportCSV(){
   toast("CSV saved to your Downloads.");
 }
 
+/* ---------- sync through a private GitHub repository ---------- */
+const SKEY="worktracker-sync";
+let SY={repo:"",path:"tracker-data.json",branch:"",token:"",lastSync:0,on:false};
+try{Object.assign(SY,JSON.parse(localStorage.getItem(SKEY)||"{}"))}catch(e){}
+const saveSY=()=>{try{localStorage.setItem(SKEY,JSON.stringify(SY))}catch(e){}};
+let syncState="",syncErr="",syncing=false,again=false,syncT=null,adopt=false;
+const syncOn=()=>!!(SY.on&&SY.repo&&SY.token);
+const hm=t=>{const d=new Date(t);return `${pad(d.getHours())}:${pad(d.getMinutes())}`};
+function statusText(){
+  if(!storageOk)return ["Couldn't save on this device. Save a backup from Customize.",true];
+  if(!syncOn())return ["Saved on this device",false];
+  if(syncErr)return [syncErr,true];
+  if(syncing)return ["Syncing…",false];
+  if(syncState==="offline")return ["Saved on this device. Will sync when online",false];
+  return [SY.lastSync?`Synced at ${hm(SY.lastSync)}`:"Saved on this device",false];
+}
+function showStatus(){const [t,e]=statusText();setSave(t,e);if(!$("sov").hidden&&tab==="sync"){const el=$("syncLine");if(el){el.textContent=t;el.className=e?"note warn":"note"}}}
+function syncSoon(ms){if(!syncOn())return;clearTimeout(syncT);syncT=setTimeout(syncNow,ms)}
+const b64e=t=>{const b=new TextEncoder().encode(t);let s="";for(let i=0;i<b.length;i+=0x8000)s+=String.fromCharCode.apply(null,b.subarray(i,i+0x8000));return btoa(s)};
+const b64d=t=>{const s=atob(t.replace(/\s/g,""));const b=new Uint8Array(s.length);for(let i=0;i<s.length;i++)b[i]=s.charCodeAt(i);return new TextDecoder().decode(b)};
+const ghBase=()=>`https://api.github.com/repos/${SY.repo.split("/").map(encodeURIComponent).join("/")}`;
+async function gh(path,opt={}){
+  const r=await fetch(ghBase()+path,{...opt,cache:"no-store",headers:{Authorization:`Bearer ${SY.token}`,Accept:"application/vnd.github+json","X-GitHub-Api-Version":"2022-11-28",...(opt.body?{"Content-Type":"application/json"}:{})}});
+  let j=null;try{j=await r.json()}catch(e){}
+  return {status:r.status,j};
+}
+const filePath=()=>"/contents/"+SY.path.split("/").map(encodeURIComponent).join("/");
+async function pull(){
+  const r=await gh(filePath()+(SY.branch?`?ref=${encodeURIComponent(SY.branch)}`:""));
+  if(r.status===404){const rp=await gh("");if(rp.status!==200)throw {msg:"Sync: can't see that repository with this token"};return {exists:false}}
+  if(r.status===401)throw {msg:"Sync: GitHub didn't accept the token"};
+  if(r.status===403)throw {msg:"Sync: this token isn't allowed to read the repository"};
+  if(r.status!==200||!r.j||r.j.type!=="file")throw {msg:`Sync: GitHub answered ${r.status}`};
+  let content=r.j.content;
+  if(!content||r.j.encoding!=="base64"){const bl=await gh(`/git/blobs/${encodeURIComponent(r.j.sha)}`);if(bl.status!==200||!bl.j)throw {msg:"Sync: couldn't read the data file"};content=bl.j.content}
+  let data;try{data=JSON.parse(b64d(content||""))}catch(e){throw {msg:"Sync: the data file on GitHub isn't readable"}}
+  return {exists:true,sha:r.j.sha,data};
+}
+function syncShape(s){
+  return {app:"work-tracker",v:1,settings:{...s.settings,lastBackup:0},tomb:s.tomb,boards:s.boards.map(b=>{const{view,filters,q,...rest}=b;return {...rest,tasks:rest.tasks.slice().sort((p,q2)=>p.id<q2.id?-1:p.id>q2.id?1:0)}})};
+}
+const canon=s=>JSON.stringify(syncShape(s));
+function mergeState(L,R){
+  const tomb={...R.tomb};for(const k in L.tomb)tomb[k]=Math.max(tomb[k]||0,L.tomb[k]);
+  const cut=Date.now()-90*864e5;for(const k in tomb)if(tomb[k]<cut)delete tomb[k];
+  const settings=(R.settings.updated||0)>(L.settings.updated||0)?{...R.settings,lastBackup:L.settings.lastBackup}:{...L.settings};
+  const lm=new Map(L.boards.map(b=>[b.id,b])),rm=new Map(R.boards.map(b=>[b.id,b]));
+  const ids=[...L.boards.map(b=>b.id),...R.boards.map(b=>b.id).filter(id=>!lm.has(id))];
+  const boards=[];
+  ids.forEach(id=>{
+    const l=lm.get(id),r=rm.get(id),bt=tomb["b:"+id];
+    const latest=Math.max(l?l.meta:0,r?r.meta:0,...[...(l?l.tasks:[]),...(r?r.tasks:[])].map(x=>x.updated||0));
+    if(bt&&bt>=latest)return;
+    if(bt)delete tomb["b:"+id];
+    if(!l||!r){boards.push(JSON.parse(JSON.stringify(l||r)));return}
+    const base=(r.meta||0)>(l.meta||0)?r:l;
+    const tm=new Map();
+    [...l.tasks,...r.tasks].forEach(x=>{const c=tm.get(x.id);if(!c||(x.updated||0)>(c.updated||0))tm.set(x.id,x)});
+    const tasks=[...tm.values()].filter(x=>!(tomb[x.id]&&tomb[x.id]>=(x.updated||0)));
+    const nb=cleanBoard(JSON.parse(JSON.stringify({...base,tasks,view:l.view,filters:l.filters,q:l.q})));
+    nb.meta=Math.max(l.meta||0,r.meta||0);
+    boards.push(nb);
+  });
+  const out={v:1,settings,tomb,boards,cur:L.cur};
+  if(!out.boards.length)out.boards.push(newBoard("My board"));
+  if(!out.boards.some(b=>b.id===out.cur))out.cur=out.boards[0].id;
+  return out;
+}
+async function syncNow(){
+  clearTimeout(syncT);syncT=null;
+  if(!syncOn())return;
+  if(syncing){again=true;return}
+  if(typeof navigator!=="undefined"&&navigator.onLine===false){syncState="offline";showStatus();return}
+  syncing=true;syncErr="";showStatus();
+  try{
+    for(let tries=0;tries<3;tries++){
+      const r=await pull();
+      let remote=null;
+      if(adopt&&r.exists){adopt=false;if(S.boards.length===1&&!S.boards[0].tasks.length){S.tomb["b:"+S.boards[0].id]=Date.now();S.settings.updated=-1}}else if(adopt)adopt=false;
+      if(r.exists){remote=clean(r.data);const before=canon(S),m=mergeState(S,remote);if(canon(m)!==before){S=m;try{localStorage.setItem(KEY,JSON.stringify(S))}catch(e){}applyLook();if(!(drag&&drag.on))render();if(!$("sov").hidden&&tab!=="sync")renderSettings()}}
+      if(r.exists&&canon(S)===canon(remote))break;
+      const body=JSON.stringify({message:`Tracker update ${new Date().toISOString()}`,content:b64e(JSON.stringify(syncShape(S))),...(r.sha?{sha:r.sha}:{}),...(SY.branch?{branch:SY.branch}:{})});
+      const w=await gh(filePath(),{method:"PUT",body});
+      if(w.status===200||w.status===201)break;
+      if(w.status===409||w.status===422){if(tries<2)continue;throw {msg:"Sync: GitHub kept refusing the update. Try Sync now"}}
+      if(w.status===401)throw {msg:"Sync: GitHub didn't accept the token"};
+      if(w.status===403||w.status===404)throw {msg:"Sync: this token can't write to the repository"};
+      throw {msg:`Sync: GitHub answered ${w.status}`};
+    }
+    SY.lastSync=Date.now();saveSY();syncState="ok";
+  }catch(e){
+    if(e&&e.msg)syncErr=e.msg;else{syncState="offline";syncErr=""}
+  }finally{
+    syncing=false;showStatus();
+    if(again){again=false;syncSoon(500)}
+  }
+}
+addEventListener("online",()=>syncSoon(300));
+document.addEventListener("visibilitychange",()=>{if(!document.hidden)syncSoon(300)});
+setInterval(()=>{if(!document.hidden)syncSoon(0)},45000);
+
 /* ---------- boot ---------- */
 load();applyLook();render(true);
 if(!storageOk)$("status").textContent="This browser isn't letting the tracker save. If you're in a private window, open it in a normal one.",$("status").classList.add("warn");
 else if(fresh&&SEED)$("status").textContent="Your cards from the online tracker are here. Everything now saves on this device and works offline. Tap Customize to change columns, fields and colours.";
 else if(fresh)$("status").textContent="Welcome. Add a card in any column, or bring your cards over from another device in Customize, then Backup and devices.";
-if(fresh&&storageOk)saveNow();else setSave(storageOk?"Saved on this device":"",!storageOk);
+if(fresh&&storageOk)saveNow();else showStatus();
+if(syncOn())syncSoon(400);
 $("status").addEventListener("click",()=>{$("status").textContent=""});
 setInterval(()=>{if(!document.hidden&&!drag)render()},60000);
 if("serviceWorker" in navigator&&/^https?:$/.test(location.protocol)&&document.querySelector('link[rel=manifest]'))navigator.serviceWorker.register("sw.js").catch(()=>{});
 if(navigator.storage&&navigator.storage.persist&&/^https?:$/.test(location.protocol))navigator.storage.persist().catch(()=>{});
-window.__wt={get S(){return S},render,moveTo,orderAt,nextDue,clean,saveNow};
+window.__wt={get S(){return S},render,moveTo,orderAt,nextDue,clean,saveNow,mergeState,canon,syncNow,get SY(){return SY}};
 })();
 </script>
 </body>
